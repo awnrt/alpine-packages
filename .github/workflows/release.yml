@@ -1,0 +1,408 @@
+name: Build and publish Alpine repository
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: alpine-repository
+  cancel-in-progress: false
+
+env:
+  APK_ARCH: x86_64
+  ALPINE_VERSION: "3.25"
+
+jobs:
+
+  # Discover changed packages automatically.
+  detect:
+    runs-on: ubuntu-latest
+
+    outputs:
+      packages: ${{ steps.detect.outputs.packages }}
+      has_packages: ${{ steps.detect.outputs.has_packages }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed packages
+        id: detect
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          packages=()
+
+          # First publication or manual run: build everything.
+          BASE_URL="${PAGES_BASE_URL:-https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}}"
+
+          if [[ "$EVENT" == "workflow_dispatch" ]] ||
+             [[ "$BEFORE" == "0000000000000000000000000000000000000000" ]] ||
+             ! curl -fsS "$BASE_URL/x86_64/APKINDEX.tar.gz" -o /dev/null; then
+
+            echo "Full build requested."
+
+            while IFS= read -r dir; do
+              packages+=("$dir")
+            done < <(
+              find . -mindepth 2 -maxdepth 2 \
+                -name APKBUILD \
+                -printf '%h\n' |
+              sed 's|^\./||' |
+              sort
+            )
+
+          else
+
+            echo "Detecting changed package directories."
+
+            while IFS= read -r file; do
+              dir="${file%%/*}"
+
+              if [[ -f "$dir/APKBUILD" ]]; then
+                packages+=("$dir")
+              fi
+            done < <(git diff --name-only "$BEFORE" "$SHA")
+
+          fi
+
+          # Remove duplicate directories.
+          mapfile -t packages < <(
+            printf '%s\n' "${packages[@]}" |
+            sort -u
+          )
+
+          # Only retain actual package directories.
+          valid=()
+
+          for dir in "${packages[@]}"; do
+            if [[ -f "$dir/APKBUILD" ]]; then
+              valid+=("$dir")
+            fi
+          done
+
+          packages_json=$(
+            printf '%s\n' "${valid[@]}" |
+            jq -Rsc 'split("\n") | map(select(length > 0))'
+          )
+
+          echo "packages=$packages_json" >> "$GITHUB_OUTPUT"
+
+          if [[ ${#valid[@]} -gt 0 ]]; then
+            echo "has_packages=true" >> "$GITHUB_OUTPUT"
+            printf 'Packages to build:\n%s\n' "${valid[@]}"
+          else
+            echo "has_packages=false" >> "$GITHUB_OUTPUT"
+            echo "No package changes detected."
+          fi
+
+  # Build all changed packages.
+  build:
+    needs: detect
+
+    if: needs.detect.outputs.has_packages == 'true'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare artifacts
+        run: mkdir -p "$RUNNER_TEMP/apk-output"
+
+      - name: Build packages
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+          APK_SIGNING_PUBKEY: ${{ secrets.APK_SIGNING_PUBKEY }}
+          PACKAGES_JSON: ${{ needs.detect.outputs.packages }}
+        run: |
+          set -euo pipefail
+
+          test -n "$APK_SIGNING_KEY"
+          test -n "$APK_SIGNING_PUBKEY"
+
+          docker run --rm \
+            -e APK_SIGNING_KEY \
+            -e APK_SIGNING_PUBKEY \
+            -e PACKAGES_JSON \
+            -v "$GITHUB_WORKSPACE:/work:ro" \
+            -v "$RUNNER_TEMP/apk-output:/artifacts" \
+            alpine:${{ env.ALPINE_VERSION }} \
+            sh -eu -c '
+
+              apk add --no-cache alpine-sdk sudo jq
+
+              # Create the unprivileged build user.
+              getent group abuild >/dev/null ||
+                addgroup -S abuild
+
+              adduser -D \
+                -h /home/builder \
+                -G abuild \
+                builder
+
+              mkdir -p \
+                /home/builder/.abuild \
+                /out \
+                /artifacts
+
+              # Configure signing.
+              printf "%s\n" "$APK_SIGNING_KEY" \
+                > /home/builder/.abuild/github.rsa
+
+              printf "%s\n" "$APK_SIGNING_PUBKEY" \
+                > /home/builder/.abuild/github.rsa.pub
+
+              chmod 600 \
+                /home/builder/.abuild/github.rsa
+
+              cp /home/builder/.abuild/github.rsa.pub \
+                /etc/apk/keys/github.rsa.pub
+
+              cat > /home/builder/.abuild/abuild.conf <<EOF
+          PACKAGER="Alpine Repository Builder"
+          PACKAGER_PRIVKEY="/home/builder/.abuild/github.rsa"
+          PACKAGER_PUBKEY="/home/builder/.abuild/github.rsa.pub"
+          REPODEST="/out"
+          EOF
+
+              echo "builder ALL=(ALL) NOPASSWD: ALL" \
+                > /etc/sudoers.d/builder
+
+              chmod 440 /etc/sudoers.d/builder
+
+              chown -R builder:abuild \
+                /home/builder /out /artifacts
+
+              # Build changed packages sequentially.
+              for package in $(echo "$PACKAGES_JSON" | jq -r ".[]"); do
+
+                echo
+                echo "===================================="
+                echo "Building: $package"
+                echo "===================================="
+
+                test -f "/work/$package/APKBUILD"
+
+                su - builder -c \
+                  "cd /work/$package && abuild -r"
+
+              done
+
+              # Collect every APK, including subpackages.
+              find /out \
+                -type f \
+                -name "*.apk" \
+                -exec cp -v {} /artifacts/ \;
+
+              test -n "$(find /artifacts -name "*.apk" -print -quit)"
+
+              echo "Build completed."
+            '
+
+      - name: Upload built APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-apks
+          path: ${{ runner.temp }}/apk-output/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # Assemble, sign and publish the complete repository.
+  publish:
+    needs:
+      - detect
+      - build
+
+    if: |
+      needs.detect.outputs.has_packages == 'true' &&
+      needs.build.result == 'success'
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: built-apks
+          path: new-apks
+
+      - name: Prepare repository
+        run: |
+          set -euo pipefail
+
+          mkdir -p public/x86_64
+          mkdir -p public/keys
+
+          cp new-apks/*.apk public/x86_64/
+
+          # Identify all package names produced by this build.
+          : > "$RUNNER_TEMP/built-package-names"
+
+          for apk in public/x86_64/*.apk; do
+            name=$(
+              tar -xOzf "$apk" .PKGINFO |
+              awk -F ' = ' '$1 == "pkgname" { print $2; exit }'
+            )
+
+            test -n "$name"
+            echo "$name" >> "$RUNNER_TEMP/built-package-names"
+          done
+
+          sort -u \
+            "$RUNNER_TEMP/built-package-names" \
+            -o "$RUNNER_TEMP/built-package-names"
+
+          echo "Newly built packages:"
+          cat "$RUNNER_TEMP/built-package-names"
+
+      - name: Preserve unchanged packages
+        env:
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          BASE_URL="${PAGES_BASE_URL:-https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}}"
+          BASE_URL="${BASE_URL%/}"
+
+          OLD_INDEX="$RUNNER_TEMP/old-index.tar.gz"
+          BUILT="$RUNNER_TEMP/built-package-names"
+
+          echo "Repository: $BASE_URL"
+
+          if ! curl -fsSL \
+            "$BASE_URL/x86_64/APKINDEX.tar.gz" \
+            -o "$OLD_INDEX"; then
+
+            echo "No previous repository index."
+            echo "This is an initial publication."
+
+            exit 0
+          fi
+
+          echo "Previous repository index found."
+
+          # Extract package names and versions from the old index.
+          tar -xOzf "$OLD_INDEX" APKINDEX |
+          awk '
+            BEGIN {
+              RS = ""
+              FS = "\n"
+            }
+
+            {
+              name = ""
+              version = ""
+
+              for (i = 1; i <= NF; i++) {
+                if (substr($i, 1, 2) == "P:")
+                  name = substr($i, 3)
+
+                if (substr($i, 1, 2) == "V:")
+                  version = substr($i, 3)
+              }
+
+              if (name != "" && version != "")
+                print name "\t" version
+            }
+          ' > "$RUNNER_TEMP/old-packages.tsv"
+
+          while IFS="$(printf '\t')" read -r name version; do
+
+            # Newly built packages replace their previous versions.
+            if grep -Fxq -- "$name" "$BUILT"; then
+              echo "Replacing: $name"
+              continue
+            fi
+
+            filename="${name}-${version}.apk"
+
+            echo "Preserving: $filename"
+
+            curl -fsSL \
+              "$BASE_URL/x86_64/$filename" \
+              -o "public/x86_64/$filename"
+
+          done < "$RUNNER_TEMP/old-packages.tsv"
+
+      - name: Assemble and sign repository
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+          APK_SIGNING_PUBKEY: ${{ secrets.APK_SIGNING_PUBKEY }}
+        run: |
+          set -euo pipefail
+
+          test -n "$APK_SIGNING_KEY"
+          test -n "$APK_SIGNING_PUBKEY"
+
+          docker run --rm \
+            -e APK_SIGNING_KEY \
+            -e APK_SIGNING_PUBKEY \
+            -v "$GITHUB_WORKSPACE/public:/repo" \
+            alpine:${{ env.ALPINE_VERSION }} \
+            sh -eu -c '
+
+              apk add --no-cache alpine-sdk
+
+              mkdir -p /repo/keys /repo/x86_64
+
+              printf "%s\n" "$APK_SIGNING_KEY" \
+                > /tmp/github.rsa
+
+              printf "%s\n" "$APK_SIGNING_PUBKEY" \
+                > /repo/keys/github.rsa.pub
+
+              chmod 600 /tmp/github.rsa
+
+              # Generate a fresh repository index.
+              apk index \
+                --rewrite-arch x86_64 \
+                --output /repo/x86_64/APKINDEX.tar.gz \
+                /repo/x86_64/*.apk
+
+              # Sign the repository index.
+              abuild-sign \
+                -k /tmp/github.rsa \
+                -p github.rsa.pub \
+                /repo/x86_64/APKINDEX.tar.gz
+
+              rm -f /tmp/github.rsa
+
+              echo "Repository successfully indexed and signed."
+            '
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public/
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

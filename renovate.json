@@ -1,0 +1,38 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "labels": [
+    "dependencies",
+    "apk"
+  ],
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^amneziawg\\/APKBUILD$/"
+      ],
+      "matchStrings": [
+        "pkgver=(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "amnezia-vpn/amneziawg-linux-kernel-module",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "loose"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^amneziawg-tools\\/APKBUILD$/"
+      ],
+      "matchStrings": [
+        "pkgver=(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "amnezia-vpn/amneziawg-tools",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "loose"
+    }
+  ]
+}

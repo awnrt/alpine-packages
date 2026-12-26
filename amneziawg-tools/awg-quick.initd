@@ -1,0 +1,50 @@
+#!/sbin/openrc-run
+
+description="AmneziaWG interface manager"
+
+# OpenRC instance format:
+# awg-quick.wg0
+# awg-quick.wg1
+
+case "$RC_SVCNAME" in
+    awg-quick.*)
+        iface="${RC_SVCNAME#awg-quick.}"
+        ;;
+    *)
+        iface=""
+        ;;
+esac
+
+config="/etc/amnezia/amneziawg/${iface}.conf"
+
+depend() {
+    need localmount
+    need net
+}
+
+start() {
+    if [ -z "$iface" ]; then
+        eerror "Use an instance name, e.g. awg-quick.wg0"
+        return 1
+    fi
+
+    if [ ! -f "$config" ]; then
+        eerror "Configuration not found: $config"
+        return 1
+    fi
+
+    ebegin "Starting AmneziaWG interface $iface"
+    /usr/bin/awg-quick up "$iface"
+    eend $?
+}
+
+stop() {
+    if [ -z "$iface" ]; then
+        eerror "Use an instance name, e.g. awg-quick.wg0"
+        return 1
+    fi
+
+    ebegin "Stopping AmneziaWG interface $iface"
+    /usr/bin/awg-quick down "$iface"
+    eend $?
+}
