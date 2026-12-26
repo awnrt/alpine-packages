@@ -1,50 +1,54 @@
 #!/sbin/openrc-run
 
-description="AmneziaWG interface manager"
-
-# OpenRC instance format:
-# awg-quick.wg0
-# awg-quick.wg1
-
-case "$RC_SVCNAME" in
-    awg-quick.*)
-        iface="${RC_SVCNAME#awg-quick.}"
-        ;;
-    *)
-        iface=""
-        ;;
-esac
-
-config="/etc/amnezia/amneziawg/${iface}.conf"
+description="AmneziaWG via awg-quick(8)"
+extra_started_commands="reload"
 
 depend() {
-    need localmount
     need net
+    use dns
+}
+
+CONF="${SVCNAME#*.}"
+CONFIG_DIR="/etc/amnezia/amneziawg"
+
+checkconfig() {
+    if [ "$CONF" = "$SVCNAME" ] || [ -z "$CONF" ]; then
+        eerror "You cannot call this init script directly."
+        eerror "Create a symbolic link with the interface name:"
+        eerror "    ln -s /etc/init.d/awg-quick /etc/init.d/awg-quick.wg0"
+        eerror "Then start it using:"
+        eerror "    rc-service awg-quick.wg0 start"
+        return 1
+    fi
+
+    if [ ! -f "$CONFIG_DIR/$CONF.conf" ]; then
+        eerror "Configuration not found: $CONFIG_DIR/$CONF.conf"
+        return 1
+    fi
+
+    return 0
 }
 
 start() {
-    if [ -z "$iface" ]; then
-        eerror "Use an instance name, e.g. awg-quick.wg0"
-        return 1
-    fi
+    checkconfig || return 1
 
-    if [ ! -f "$config" ]; then
-        eerror "Configuration not found: $config"
-        return 1
-    fi
-
-    ebegin "Starting AmneziaWG interface $iface"
-    /usr/bin/awg-quick up "$iface"
-    eend $?
+    ebegin "Starting AmneziaWG interface $CONF"
+    /usr/bin/awg-quick up "$CONF"
+    eend $? "Failed to start AmneziaWG interface $CONF"
 }
 
 stop() {
-    if [ -z "$iface" ]; then
-        eerror "Use an instance name, e.g. awg-quick.wg0"
-        return 1
-    fi
+    checkconfig || return 1
 
-    ebegin "Stopping AmneziaWG interface $iface"
-    /usr/bin/awg-quick down "$iface"
-    eend $?
+    ebegin "Stopping AmneziaWG interface $CONF"
+    /usr/bin/awg-quick down "$CONF"
+    eend $? "Failed to stop AmneziaWG interface $CONF"
+}
+
+reload() {
+    checkconfig || return 1
+
+    ebegin "Reloading AmneziaWG interface $CONF"
+    /usr/bin/awg syncconf "$CONF" <(/usr/bin/awg-quick strip "$CONF")
+    eend $? "Failed to reload AmneziaWG interface $CONF"
 }
