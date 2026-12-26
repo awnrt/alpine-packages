@@ -5,12 +5,19 @@ on:
     branches:
       - main
 
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'amneziawg/**'
+      - 'amneziawg-tools/**'
+      - 'sing-box/**'
+      - '.github/workflows/release.yml'
+
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: alpine-repository
@@ -22,7 +29,10 @@ env:
 
 jobs:
 
-  # Discover changed packages automatically.
+  # --------------------------------------------------
+  # Discover changed packages
+  # --------------------------------------------------
+
   detect:
     runs-on: ubuntu-latest
 
@@ -35,6 +45,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Detect changed packages
         id: detect
@@ -42,6 +53,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
           EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
         shell: bash
         run: |
@@ -49,12 +62,23 @@ jobs:
 
           packages=()
 
-          # First publication or manual run: build everything.
           BASE_URL="${PAGES_BASE_URL:-https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}}"
 
-          if [[ "$EVENT" == "workflow_dispatch" ]] ||
-             [[ "$BEFORE" == "0000000000000000000000000000000000000000" ]] ||
-             ! curl -fsS "$BASE_URL/x86_64/APKINDEX.tar.gz" -o /dev/null; then
+          # Full build for manual runs.
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            FULL_BUILD=true
+
+          # Full build if the repository has never been published.
+          elif [[ "$EVENT" == "push" ]] &&
+               { [[ "$BEFORE" == "0000000000000000000000000000000000000000" ]] ||
+                 ! curl -fsS "$BASE_URL/x86_64/APKINDEX.tar.gz" -o /dev/null; }; then
+            FULL_BUILD=true
+
+          else
+            FULL_BUILD=false
+          fi
+
+          if [[ "$FULL_BUILD" == true ]]; then
 
             echo "Full build requested."
 
@@ -72,23 +96,32 @@ jobs:
 
             echo "Detecting changed package directories."
 
+            if [[ "$EVENT" == "pull_request" ]]; then
+              DIFF_RANGE="$BASE_SHA...$HEAD_SHA"
+            else
+              DIFF_RANGE="$BEFORE $SHA"
+            fi
+
             while IFS= read -r file; do
+              [[ -n "$file" ]] || continue
+
               dir="${file%%/*}"
 
               if [[ -f "$dir/APKBUILD" ]]; then
                 packages+=("$dir")
               fi
-            done < <(git diff --name-only "$BEFORE" "$SHA")
+
+            done < <(git diff --name-only $DIFF_RANGE)
 
           fi
 
-          # Remove duplicate directories.
+          # Remove duplicates.
           mapfile -t packages < <(
             printf '%s\n' "${packages[@]}" |
             sort -u
           )
 
-          # Only retain actual package directories.
+          # Validate package directories.
           valid=()
 
           for dir in "${packages[@]}"; do
@@ -106,13 +139,17 @@ jobs:
 
           if [[ ${#valid[@]} -gt 0 ]]; then
             echo "has_packages=true" >> "$GITHUB_OUTPUT"
+
             printf 'Packages to build:\n%s\n' "${valid[@]}"
           else
             echo "has_packages=false" >> "$GITHUB_OUTPUT"
             echo "No package changes detected."
           fi
 
-  # Build all changed packages.
+  # --------------------------------------------------
+  # Build changed packages
+  # --------------------------------------------------
+
   build:
     needs: detect
 
@@ -123,33 +160,34 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Prepare artifacts
         run: mkdir -p "$RUNNER_TEMP/apk-output"
 
       - name: Build packages
         env:
-          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
-          APK_SIGNING_PUBKEY: ${{ secrets.APK_SIGNING_PUBKEY }}
+          APK_SIGNING_KEY: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.APK_SIGNING_KEY || '' }}
+          APK_SIGNING_PUBKEY: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.APK_SIGNING_PUBKEY || '' }}
           PACKAGES_JSON: ${{ needs.detect.outputs.packages }}
+          USE_RELEASE_KEY: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
-
-          test -n "$APK_SIGNING_KEY"
-          test -n "$APK_SIGNING_PUBKEY"
 
           docker run --rm \
             -e APK_SIGNING_KEY \
             -e APK_SIGNING_PUBKEY \
             -e PACKAGES_JSON \
+            -e USE_RELEASE_KEY \
             -v "$GITHUB_WORKSPACE:/work:ro" \
             -v "$RUNNER_TEMP/apk-output:/artifacts" \
             alpine:${{ env.ALPINE_VERSION }} \
             sh -eu -c '
 
-              apk add --no-cache alpine-sdk sudo jq
+              apk add --no-cache alpine-sdk sudo jq openssl
 
-              # Create the unprivileged build user.
+              # Create unprivileged build user.
               getent group abuild >/dev/null ||
                 addgroup -S abuild
 
@@ -163,15 +201,34 @@ jobs:
                 /out \
                 /artifacts
 
-              # Configure signing.
-              printf "%s\n" "$APK_SIGNING_KEY" \
-                > /home/builder/.abuild/github.rsa
+              # Configure production or temporary signing key.
+              if [ "$USE_RELEASE_KEY" = "true" ]; then
 
-              printf "%s\n" "$APK_SIGNING_PUBKEY" \
-                > /home/builder/.abuild/github.rsa.pub
+                test -n "$APK_SIGNING_KEY"
+                test -n "$APK_SIGNING_PUBKEY"
 
-              chmod 600 \
-                /home/builder/.abuild/github.rsa
+                printf "%s\n" "$APK_SIGNING_KEY" \
+                  > /home/builder/.abuild/github.rsa
+
+                printf "%s\n" "$APK_SIGNING_PUBKEY" \
+                  > /home/builder/.abuild/github.rsa.pub
+
+              else
+
+                echo "Generating temporary CI signing key."
+
+                openssl genrsa \
+                  -out /home/builder/.abuild/github.rsa \
+                  2048
+
+                openssl rsa \
+                  -in /home/builder/.abuild/github.rsa \
+                  -pubout \
+                  -out /home/builder/.abuild/github.rsa.pub
+
+              fi
+
+              chmod 600 /home/builder/.abuild/github.rsa
 
               cp /home/builder/.abuild/github.rsa.pub \
                 /etc/apk/keys/github.rsa.pub
@@ -191,8 +248,7 @@ jobs:
               chown -R builder:abuild \
                 /home/builder /out /artifacts
 
-              # Build changed packages sequentially.
-              # Generate checksums and build changed packages.
+              # Build packages sequentially.
               for package in $(echo "$PACKAGES_JSON" | jq -r ".[]"); do
 
                 echo
@@ -202,22 +258,21 @@ jobs:
 
                 test -f "/work/$package/APKBUILD"
 
-                # Copy package into writable workspace.
                 cp -a "/work/$package" "/tmp/$package"
 
                 chown -R builder:abuild "/tmp/$package"
 
-                # Generate source checksums.
+                # Automatically generate source checksums.
                 su - builder -c \
                   "cd /tmp/$package && abuild checksum"
 
-                # Build package.
+                # Build package and all subpackages.
                 su - builder -c \
                   "cd /tmp/$package && abuild -r"
 
               done
 
-              # Collect every APK, including subpackages.
+              # Collect all generated APKs.
               find /out \
                 -type f \
                 -name "*.apk" \
@@ -225,7 +280,7 @@ jobs:
 
               test -n "$(find /artifacts -name "*.apk" -print -quit)"
 
-              echo "Build completed."
+              echo "Build completed successfully."
             '
 
       - name: Upload built APKs
@@ -236,17 +291,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Assemble, sign and publish the complete repository.
+  # --------------------------------------------------
+  # Publish only from main, never from pull requests
+  # --------------------------------------------------
+
   publish:
     needs:
       - detect
       - build
 
     if: |
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
       needs.detect.outputs.has_packages == 'true' &&
       needs.build.result == 'success'
 
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
 
     environment:
       name: github-pages
@@ -310,14 +375,13 @@ jobs:
             -o "$OLD_INDEX"; then
 
             echo "No previous repository index."
-            echo "This is an initial publication."
+            echo "Initial publication."
 
             exit 0
           fi
 
           echo "Previous repository index found."
 
-          # Extract package names and versions from the old index.
           tar -xOzf "$OLD_INDEX" APKINDEX |
           awk '
             BEGIN {
@@ -344,7 +408,7 @@ jobs:
 
           while IFS="$(printf '\t')" read -r name version; do
 
-            # Newly built packages replace their previous versions.
+            # Newly built packages replace their old versions.
             if grep -Fxq -- "$name" "$BUILT"; then
               echo "Replacing: $name"
               continue
@@ -388,20 +452,19 @@ jobs:
               printf "%s\n" "$APK_SIGNING_PUBKEY" \
                 > /repo/keys/github.rsa.pub
 
-              # Trust the key used to sign the APK packages.
               cp /repo/keys/github.rsa.pub \
                 /etc/apk/keys/github.rsa.pub
 
               chmod 600 /tmp/github.rsa
               chmod 644 /etc/apk/keys/github.rsa.pub
 
-              # Generate a fresh repository index.
+              # Generate repository index.
               apk index \
                 --rewrite-arch x86_64 \
                 --output /repo/x86_64/APKINDEX.tar.gz \
                 /repo/x86_64/*.apk
 
-              # Sign the repository index.
+              # Sign repository index.
               abuild-sign \
                 -k /tmp/github.rsa \
                 -p github.rsa.pub \
