@@ -9,13 +9,16 @@ url="https://github.com/amnezia-vpn/amneziawg-linux-kernel-module"
 arch="noarch"
 license="GPL-2.0-only"
 
+_upstreamver="${pkgver/_p/-}"
+_upstreamtag="v$_upstreamver"
+
 depends="akms"
 
 source="
-    https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/archive/refs/tags/v$pkgver.tar.gz
+    https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/archive/refs/tags/$_upstreamtag.tar.gz
 "
 
-builddir="$srcdir/amneziawg-linux-kernel-module-$pkgver"
+builddir="$srcdir/amneziawg-linux-kernel-module-$_upstreamver"
 
 options="!check"
 
