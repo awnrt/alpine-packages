@@ -1,25 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-
   "extends": [
     "config:recommended"
   ],
-
   "dependencyDashboard": true,
-
   "timezone": "Europe/Zurich",
-
   "schedule": [
     "at any time"
   ],
-
   "prConcurrentLimit": 3,
-
   "labels": [
     "dependencies",
     "alpine-package"
   ],
-
   "customManagers": [
     {
       "customType": "regex",
@@ -48,6 +41,21 @@
       "datasourceTemplate": "github-tags",
       "versioningTemplate": "semver",
       "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Update AmneziaWG kernel module",
+      "managerFilePatterns": [
+        "/^amneziawg\\/APKBUILD$/"
+      ],
+      "matchStrings": [
+        "pkgver=(?<currentValue>\\S+)"
+      ],
+      "depNameTemplate": "amnezia-vpn/amneziawg-linux-kernel-module",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v?(?<version>.*)$",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:[_-]p?(?<build>\\d+))?$",
+      "autoReplaceStringTemplate": "pkgver={{{replace '-' '_p' newValue}}}"
     }
   ]
 }

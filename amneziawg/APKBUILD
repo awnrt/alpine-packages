@@ -1,7 +1,7 @@
 # Maintainer: Your Name <your@email.com>
 
 pkgname=amneziawg
-pkgver=1.0.0
+pkgver=3.1.20261113_p02
 pkgrel=0
 
 pkgdesc="AmneziaWG Linux kernel module for Alpine Linux (AKMS)"
@@ -11,19 +11,14 @@ license="GPL-2.0-only"
 
 depends="akms"
 
-# Upstream currently has no v1.0.0 release tag.
-# Fetch the master branch instead.
-_commit="master"
-
 source="
-    https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/archive/refs/heads/master.tar.gz
+    https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/archive/refs/tags/v$pkgver.tar.gz
 "
 
-builddir="$srcdir/amneziawg-linux-kernel-module-master"
+builddir="$srcdir/amneziawg-linux-kernel-module-$pkgver"
 
 options="!check"
 
-# The kernel module is compiled on the target machine by AKMS.
 build() {
     :
 }
@@ -32,10 +27,8 @@ package() {
     local moddir="$pkgdir/usr/src/$pkgname-$pkgver"
 
     install -d "$moddir"
-
     cp -a "$builddir/src/." "$moddir/"
 
-    # Remove previously generated build artifacts.
     find "$moddir" -type f \( \
         -name '*.o' -o \
         -name '*.ko' -o \
@@ -47,16 +40,15 @@ package() {
     rm -f "$moddir/Module.symvers"
     rm -f "$moddir/modules.order"
 
-    # AKMS configuration (exact filename is important).
-    cat > "$moddir/AKMBUILD" <<'EOF'
+    cat > "$moddir/AKMBUILD" <<EOF
 modname=amneziawg
-modver=1.0.0
+modver=$pkgver
 
 built_modules="amneziawg.ko"
 
 build() {
-    touch "$builddir/Makefile"
-    make ${MAKEFLAGS:-} -C "$kernel_srcdir" M="$builddir" modules
+    touch "\$builddir/Makefile"
+    make \${MAKEFLAGS:-} -C "\$kernel_srcdir" M="\$builddir" modules
 }
 EOF
 }
