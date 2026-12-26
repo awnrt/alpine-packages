@@ -4,17 +4,21 @@ pkgname=amneziawg-tools
 pkgver=3.1.20260812
 pkgrel=0
 
-pkgdesc="AmneziaWG userspace tools and OpenRC integration"
+pkgdesc="AmneziaWG userspace tools"
 url="https://github.com/amnezia-vpn/amneziawg-tools"
 arch="x86_64"
 license="GPL-2.0-only"
+
+subpackages="
+    $pkgname-openrc
+    $pkgname-doc
+"
 
 depends="
     bash
     iproute2
     iptables
     openresolv
-    openrc
 "
 
 makedepends="
@@ -36,7 +40,6 @@ build() {
 }
 
 package() {
-    # Install upstream binaries, scripts and man pages.
     make -C "$builddir/src" \
         DESTDIR="$pkgdir" \
         PREFIX=/usr \
@@ -48,12 +51,18 @@ package() {
         WITH_SYSTEMDUNITS=no \
         install
 
-    # Install OpenRC service template.
-    install -Dm755 "$srcdir/awg-quick.initd" \
-        "$pkgdir/etc/init.d/awg-quick"
+    # Compress man pages.
+    find "$pkgdir/usr/share/man" \
+        -type f -name '*.8' \
+        -exec gzip -9 {} \;
 
-    # Create AmneziaWG configuration directory.
+    # Configuration directory.
     install -d "$pkgdir/etc/amnezia/amneziawg"
+}
+
+openrc() {
+    install -Dm755 "$srcdir/awg-quick.initd" \
+        "$subpkgdir/etc/init.d/awg-quick"
 }
 
 sha512sums="
