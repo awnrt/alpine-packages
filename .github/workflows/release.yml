@@ -380,6 +380,7 @@ jobs:
               apk add --no-cache alpine-sdk
 
               mkdir -p /repo/keys /repo/x86_64
+              mkdir -p /etc/apk/keys
 
               printf "%s\n" "$APK_SIGNING_KEY" \
                 > /tmp/github.rsa
@@ -387,7 +388,12 @@ jobs:
               printf "%s\n" "$APK_SIGNING_PUBKEY" \
                 > /repo/keys/github.rsa.pub
 
+              # Trust the key used to sign the APK packages.
+              cp /repo/keys/github.rsa.pub \
+                /etc/apk/keys/github.rsa.pub
+
               chmod 600 /tmp/github.rsa
+              chmod 644 /etc/apk/keys/github.rsa.pub
 
               # Generate a fresh repository index.
               apk index \
