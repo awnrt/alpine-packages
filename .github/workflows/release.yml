@@ -192,17 +192,28 @@ jobs:
                 /home/builder /out /artifacts
 
               # Build changed packages sequentially.
+              # Generate checksums and build changed packages.
               for package in $(echo "$PACKAGES_JSON" | jq -r ".[]"); do
 
                 echo
                 echo "===================================="
-                echo "Building: $package"
+                echo "Preparing: $package"
                 echo "===================================="
 
                 test -f "/work/$package/APKBUILD"
 
+                # Copy package into writable workspace.
+                cp -a "/work/$package" "/tmp/$package"
+
+                chown -R builder:abuild "/tmp/$package"
+
+                # Generate source checksums.
                 su - builder -c \
-                  "cd /work/$package && abuild -r"
+                  "cd /tmp/$package && abuild checksum"
+
+                # Build package.
+                su - builder -c \
+                  "cd /tmp/$package && abuild -r"
 
               done
 
