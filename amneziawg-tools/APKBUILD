@@ -17,7 +17,10 @@ depends="
     openrc
 "
 
-makedepends="build-base"
+makedepends="
+    build-base
+    linux-headers
+"
 
 source="
     $pkgname-$pkgver.tar.gz::https://github.com/amnezia-vpn/amneziawg-tools/archive/refs/tags/v$pkgver.tar.gz
