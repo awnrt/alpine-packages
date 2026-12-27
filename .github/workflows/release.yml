@@ -284,7 +284,7 @@ jobs:
             '
 
       - name: Upload built APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: built-apks
           path: ${{ runner.temp }}/apk-output/*.apk
@@ -322,7 +322,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download built APKs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: built-apks
           path: new-apks
