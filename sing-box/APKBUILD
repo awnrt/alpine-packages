@@ -1,5 +1,5 @@
 pkgname=sing-box
-pkgver=1.14.12
+pkgver=1.14.13
 pkgrel=0
 pkgdesc="The universal proxy platform"
 url="https://sing-box.sagernet.org/"
